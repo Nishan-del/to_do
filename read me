@@ -1,0 +1,262 @@
+🧩 Overview
+
+This script takes your parsed SAS AST (Abstract Syntax Tree) — a nested Python dictionary — and builds a Knowledge Graph in JSON form.
+It captures:
+
+Entities (macros, procedures, variables, data steps, includes, libraries)
+
+Relationships (who defines what, who calls who, containment, dependencies)
+
+Natural-language tooltips for visualization or lineage documentation.
+
+1️⃣ Load the AST
+with open(r"C:\desktop\SAS\out\ast.json", "r", encoding="utf-8") as f:
+    ast = json.load(f)
+
+
+Opens your previously generated ast.json.
+
+Loads it as a Python dictionary (ast) for processing.
+
+Uses r"..." to safely handle Windows backslashes.
+
+🧠 Think of ast as your parsed SAS code tree.
+
+2️⃣ Extract Entities
+def extract_entities(node, entities):
+    node_type = node.get("type")
+    ent = None
+
+
+This function walks through every node in the AST and extracts key “things” (entities) like macros, procedures, libraries, etc.
+
+📦 Entity Types it Detects:
+if node_type == "SasLibnameStatement":
+
+
+→ Library definitions
+
+{"type": "Library", "name": "MIS_UP", "path": "/sas/lib/path"}
+
+elif node_type == "SasMacroDef":
+
+
+→ Macro definitions
+Captures macro name and parameters
+Tooltip example: "Macro VOID_CHECK(TABLE, DATE)"
+
+elif node_type == "SasProcStep":
+
+
+→ Procedure (PROC SQL, PROC PRINT, etc.)
+
+elif node_type == "SasDataStep":
+
+
+→ Data step, detects created dataset names.
+
+elif node_type == "SasLetStatement":
+
+
+→ Variable assignment like %let sq2 = value;
+
+elif node_type == "SasIncludeStatement":
+
+
+→ Include statements, which link external .sas files.
+
+Each extracted entity is stored as:
+
+entities.append(ent)
+
+
+and given a tooltip summary, e.g.:
+
+"tooltip": "Library MIS_UP -> /data/lib (engine=BASE)"
+
+🔁 Recursion
+
+At the end:
+
+for val in node.values():
+    if isinstance(val, dict):
+        extract_entities(val, entities)
+    elif isinstance(val, list):
+        ...
+
+
+This ensures we walk through all children of the AST (nested structures).
+
+✅ Output Example
+{
+  "id": "node_0002",
+  "type": "Macro",
+  "name": "VOID_CHECK",
+  "tooltip": "Macro VOID_CHECK(TABLE, DATE)"
+}
+
+3️⃣ Build Relationships (Enhanced)
+
+This is the smart part 🧠 — it builds edges between nodes based on context.
+
+def build_relationships(node, context=None, rels=None, entity_lookup=None):
+
+🧩 Parameters:
+
+node: current AST node.
+
+context: a stack of parent IDs (for nesting awareness).
+
+rels: list of relationships being collected.
+
+entity_lookup: quick dictionary {id → entity} for cross-references.
+
+🌲 Context Stack Logic
+current_context = context + [node_id] if node_id else context
+
+
+Keeps track of the full ancestry (e.g., Library → Macro → PROC → LET).
+
+Enables detection of deep relationships like:
+
+Macro calls Macro
+
+PROC inside Macro uses Library
+
+⚙️ Relationship Rules
+
+Each block detects a specific SAS relationship:
+
+a. Containment
+if len(context) >= 1 and node_id:
+    parent_id = context[-1]
+    rels.append({
+        "from": parent_id,
+        "to": node_id,
+        "relation": "contains",
+        "summary": "Macro VOID_CHECK contains Variable sq2"
+    })
+
+
+Every child node is linked to its parent.
+
+b. Macro defines variable
+if node_type == "SasLetStatement":
+    macro_parent = next((pid for pid in reversed(context)
+                         if entity_lookup.get(pid, {}).get("type") == "Macro"), None)
+
+
+Finds the nearest macro ancestor and links:
+
+Macro VOID_CHECK defines variable sq2
+
+c. PROC SQL uses library
+
+If a PROC SQL step appears within a library context:
+
+if node_type == "SasProcStep" and "sql" in procedure_name:
+
+
+Then:
+
+PROC SQL step uses library MIS_UP
+
+d. Macro calls another Macro
+if node_type == "SasMacroCall":
+    rels.append({
+        "relation": "calls_macro",
+        "summary": "Macro VOID_CHECK calls macro FORMAT_DATE"
+    })
+
+
+Captures macro-level dependencies.
+
+e. Data step writes dataset
+if node_type == "SasDataStep":
+    rels.append({
+        "relation": "writes_dataset",
+        "summary": "Data step CLEAN_DATA writes to dataset WORK.CLEAN_DATA"
+    })
+
+🔁 Recursion (Again)
+
+At the end, the function calls itself for each child:
+
+for val in node.values():
+    if isinstance(val, dict):
+        build_relationships(val, current_context, rels, entity_lookup)
+
+
+This ensures all nested levels are explored.
+
+4️⃣ Assemble the Knowledge Graph
+entities = extract_entities(ast, [])
+entity_lookup = {e["id"]: e for e in entities}
+relationships = build_relationships(ast, entity_lookup=entity_lookup)
+
+knowledge_graph = {
+    "metadata": {
+        "source": "sample_file",
+        "entity_count": len(entities),
+        "relation_count": len(relationships)
+    },
+    "entities": entities,
+    "relationships": relationships
+}
+
+
+Builds the final structure:
+
+metadata: overview counts
+
+entities: list of all identified SAS constructs
+
+relationships: all links with summaries
+
+5️⃣ Save Output
+out_path = Path("out/knowledge_graph_nested.json")
+out_path.parent.mkdir(parents=True, exist_ok=True)
+json.dump(knowledge_graph, f, indent=2, ensure_ascii=False)
+
+
+Saves a clean, readable JSON knowledge graph ready for use in visualization tools or graph databases.
+
+🧠 End Result
+
+Your knowledge_graph_nested.json will contain:
+
+Full list of all SAS entities (macros, procedures, variables…)
+
+Contextual relationships with natural-language summaries
+
+Support for deeply nested SAS scripts
+
+Example:
+{
+  "from": "VOID_CHECK",
+  "to": "sq2",
+  "relation": "defines_variable",
+  "summary": "Macro VOID_CHECK defines variable sq2"
+},
+{
+  "from": "VOID_CHECK",
+  "to": "FORMAT_DATE",
+  "relation": "calls_macro",
+  "summary": "Macro VOID_CHECK calls macro FORMAT_DATE"
+},
+{
+  "from": "PROC_SQL_01",
+  "to": "MIS_UP",
+  "relation": "uses_library",
+  "summary": "PROC SQL step uses library MIS_UP"
+}
+
+✅ TL;DR — What the Code Does
+
+Parses the SAS AST into entities (macros, procedures, libraries…).
+
+Tracks context to detect nested relationships (macros inside macros, proc inside macro).
+
+Generates human-readable summaries for every entity and relationship.
+
+Outputs a clean JSON knowledge graph ready for visualization or Neo4j ingestion.
